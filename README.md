@@ -50,11 +50,21 @@ sudo PREFIX=/usr/local ./install.sh
 PREFIX=$HOME/bin ./install.sh
 ```
 
-The `install.sh` script:
-- Copies `prethumb` into `$PREFIX/bin`
-- Sets the correct permissions
-- Checks for common dependencies (f3d, glycin, etc.)
-- Reminds you to add the bin dir to PATH if needed
+The `install.sh` script supports:
+
+- Install (default)
+- Backup of existing installation before overwriting
+- Uninstall (`--uninstall` or `-u`)
+- More safety checks (permissions, existing version, tool availability)
+- Custom `PREFIX`
+
+Examples:
+```bash
+./install.sh                    # ~/.local/bin
+PREFIX=$HOME/bin ./install.sh
+./install.sh --uninstall
+sudo PREFIX=/usr/local ./install.sh
+```
 
 After installation you can just run `prethumb` from anywhere.
 
