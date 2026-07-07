@@ -58,11 +58,19 @@ The `install.sh` script supports:
 - More safety checks (permissions, existing version, tool availability)
 - Custom `PREFIX`
 
+There is also a separate small `uninstall.sh` for convenience:
+
+```bash
+./uninstall.sh
+PREFIX=$HOME/bin ./uninstall.sh
+```
+
 Examples:
 ```bash
 ./install.sh                    # ~/.local/bin
 PREFIX=$HOME/bin ./install.sh
 ./install.sh --uninstall
+./uninstall.sh
 sudo PREFIX=/usr/local ./install.sh
 ```
 
