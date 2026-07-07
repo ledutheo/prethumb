@@ -1,0 +1,220 @@
+#!/usr/bin/env bash
+#
+# prethumb - Pre-generate thumbnails (freedesktop spec)
+#
+# Usage:
+#   prethumb [DIR] [SIZE]
+#
+#   DIR   : directory to scan (default: .)
+#   SIZE  : normal (128px), large (256px), x-large (512px)
+#
+# Examples:
+#   prethumb ~/3D large
+#   prethumb /run/media/user/Drive normal
+#
+# It populates ~/.cache/thumbnails/ so file managers (Dolphin etc.)
+# don't have to re-read big files for previews.
+
+
+set -euo pipefail
+
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+  sed -n '3,20p' "$0"
+  exit 0
+fi
+
+TARGET_DIR="${1:-.}"
+SIZE="${2:-normal}"
+
+case "$SIZE" in
+  normal)   MAX=128 ;;
+  large)    MAX=256 ;;
+  x-large)  MAX=512 ;;
+  *) echo "Invalid size. Use: normal | large | x-large"; exit 1 ;;
+esac
+
+CACHE_DIR="$HOME/.cache/thumbnails/$SIZE"
+mkdir -p "$CACHE_DIR"
+
+echo "Génération des miniatures pour : $TARGET_DIR (taille: $SIZE / ${MAX}px)"
+echo "Cache : $CACHE_DIR"
+echo
+
+# Extensions images supportées
+IMAGE_EXTS='*.jpg *.jpeg *.png *.webp *.avif *.heic *.heif *.jxl *.tiff *.tif *.gif *.bmp *.svg'
+
+# Extensions vidéos (nécessite ffmpegthumbnailer)
+VIDEO_EXTS='*.mp4 *.mkv *.mov *.avi *.webm *.m4v *.mpg *.mpeg *.3gp'
+
+# Extensions 3D (f3d + blender)
+# .blend via blender-thumbnailer
+# All others via f3d with appropriate plugin
+F3D_3D_EXTS='*.glb *.gltf *.stl *.3mf *.obj *.ply *.fbx *.dae *.step *.stp *.igs *.iges *.3ds *.off *.abc *.usd *.usdz *.usda *.usdc *.vdb *.wrl *.vrml *.pts *.vtk *.vtu *.vtp *.brep *.xbf *.dxf *.x *.spz *.splat'
+
+is_3d_model() {
+  local f="${1,,}"
+  case "$f" in
+    *.glb|*.gltf|*.stl|*.3mf|*.obj|*.ply|*.fbx|*.dae|*.step|*.stp|*.igs|*.iges|*.3ds|*.off|*.abc|*.usd|*.usdz|*.usda|*.usdc|*.vdb|*.wrl|*.vrml|*.pts|*.vtk|*.vtu|*.vtp|*.brep|*.xbf|*.dxf|*.x|*.spz|*.splat) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+get_f3d_plugin() {
+  local f="${1,,}"
+  case "$f" in
+    *.obj|*.stl|*.ply|*.3ds|*.wrl|*.vrml|*.pts|*.vtk*|*.vtu|*.vtp|*.brep|*.xbf) echo "native" ;;
+    *.fbx|*.dae|*.3mf|*.dxf|*.off|*.x) echo "assimp" ;;
+    *.glb|*.gltf) echo "draco" ;;
+    *.abc) echo "alembic" ;;
+    *.step|*.stp|*.igs|*.iges) echo "occt" ;;
+    *.usd|*.usdz|*.usda|*.usdc) echo "usd" ;;
+    *.vdb) echo "vdb" ;;
+    *.spz|*.splat) echo "native" ;;
+    *) echo "" ;;
+  esac
+}
+
+# Fonction pour générer une miniature
+generate_thumbnail() {
+  local FILE="$1"
+  local URI="file://$(realpath "$FILE")"
+  local HASH
+  HASH=$(printf '%s' "$URI" | md5sum | cut -d' ' -f1)
+  local OUT="$CACHE_DIR/${HASH}.png"
+
+  if [ -f "$OUT" ]; then
+    echo "✓ déjà en cache : $(basename "$FILE")"
+    return 0
+  fi
+
+  local MTIME
+  local FSIZE
+  MTIME=$(stat -c %Y "$FILE")
+  FSIZE=$(stat -c %s "$FILE")
+
+  local TMP_OUT
+  TMP_OUT=$(mktemp --suffix=.png)
+
+  local GENERATED=false
+  local GENERATOR=""
+
+  # 1. Images : glycin-thumbnailer (priorité, supporte beaucoup de formats)
+  if [[ "$FILE" == *.jpg || "$FILE" == *.jpeg || "$FILE" == *.png || \
+        "$FILE" == *.webp || "$FILE" == *.avif || "$FILE" == *.heic || \
+        "$FILE" == *.heif || "$FILE" == *.jxl || "$FILE" == *.tiff || \
+        "$FILE" == *.tif || "$FILE" == *.gif || "$FILE" == *.bmp || "$FILE" == *.svg ]]; then
+    if glycin-thumbnailer --input "$URI" --output "$TMP_OUT" --size "$MAX" >/dev/null 2>&1; then
+      GENERATED=true
+      GENERATOR="glycin"
+    fi
+  fi
+
+  # 2. Vidéos : ffmpegthumbnailer (si installé)
+  if [ "$GENERATED" = false ] && command -v ffmpegthumbnailer >/dev/null 2>&1; then
+    if [[ "$FILE" == *.mp4 || "$FILE" == *.mkv || "$FILE" == *.mov || \
+          "$FILE" == *.avi || "$FILE" == *.webm || "$FILE" == *.m4v || \
+          "$FILE" == *.mpg || "$FILE" == *.mpeg || "$FILE" == *.3gp ]]; then
+      if ffmpegthumbnailer -i "$FILE" -o "$TMP_OUT" -s "$MAX" -t 10 -c png -f >/dev/null 2>&1; then
+        GENERATED=true
+        GENERATOR="ffmpegthumbnailer"
+      fi
+    fi
+  fi
+
+  # 2.5 Fichiers Blender (.blend)
+  if [ "$GENERATED" = false ] && command -v blender-thumbnailer >/dev/null 2>&1; then
+    if [[ "$FILE" == *.blend ]]; then
+      if blender-thumbnailer "$FILE" "$TMP_OUT" >/dev/null 2>&1; then
+        GENERATED=true
+        GENERATOR="blender-thumbnailer"
+      fi
+    fi
+  fi
+
+  # 4. Modèles 3D via F3D
+  if [ "$GENERATED" = false ] && command -v f3d >/dev/null 2>&1 && is_3d_model "$FILE"; then
+    plugin=$(get_f3d_plugin "$FILE")
+    if [ -n "$plugin" ]; then
+      if f3d --config=thumbnail --load-plugins="$plugin" --verbose=quiet --output "$TMP_OUT" --resolution "${MAX},${MAX}" "$FILE" >/dev/null 2>&1; then
+        GENERATED=true
+        GENERATOR="f3d-$plugin"
+      fi
+    fi
+
+    # Fallback générique sans plugin spécifique
+    if [ "$GENERATED" = false ]; then
+      if f3d --config=thumbnail --verbose=quiet --output "$TMP_OUT" --resolution "${MAX},${MAX}" "$FILE" >/dev/null 2>&1; then
+        GENERATED=true
+        GENERATOR="f3d"
+      fi
+    fi
+
+    # Dernier recours assimp
+    if [ "$GENERATED" = false ]; then
+      if f3d --config=thumbnail --load-plugins=assimp --verbose=quiet --output "$TMP_OUT" --resolution "${MAX},${MAX}" "$FILE" >/dev/null 2>&1; then
+        GENERATED=true
+        GENERATOR="f3d-assimp"
+      fi
+    fi
+  fi
+
+  # 5. Fallback ImageMagick (images)
+  if [ "$GENERATED" = false ] && command -v magick >/dev/null; then
+    if magick "$FILE" -thumbnail "${MAX}x${MAX}>" -strip "$TMP_OUT" 2>/dev/null; then
+      GENERATED=true
+      GENERATOR="magick"
+    fi
+  fi
+
+  if [ "$GENERATED" = false ]; then
+    echo "✗ impossible de générer : $FILE"
+    rm -f "$TMP_OUT"
+    return 1
+  fi
+
+  # Injection des métadonnées freedesktop (Thumb::URI, Thumb::MTime, Thumb::Size)
+  if command -v magick >/dev/null; then
+    magick "$TMP_OUT" \
+      -set "Thumb::URI" "$URI" \
+      -set "Thumb::MTime" "$MTIME" \
+      -set "Thumb::Size" "$FSIZE" \
+      "$OUT" 2>/dev/null || cp "$TMP_OUT" "$OUT"
+  else
+    cp "$TMP_OUT" "$OUT"
+  fi
+
+  rm -f "$TMP_OUT"
+  echo "→ créé ($GENERATOR): $(basename "$FILE")  [$SIZE]"
+}
+
+export -f is_3d_model get_f3d_plugin generate_thumbnail
+export CACHE_DIR MAX
+
+# Parcours images + blender + 3D (f3d)
+find "$TARGET_DIR" -type f \( \
+  -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' -o \
+  -iname '*.avif' -o -iname '*.heic' -o -iname '*.heif' -o -iname '*.jxl' -o \
+  -iname '*.tiff' -o -iname '*.tif' -o -iname '*.gif' -o -iname '*.bmp' -o \
+  -iname '*.svg' -o -iname '*.blend' -o \
+  -iname '*.glb' -o -iname '*.gltf' -o -iname '*.stl' -o -iname '*.3mf' -o \
+  -iname '*.obj' -o -iname '*.ply' -o -iname '*.fbx' -o -iname '*.dae' -o \
+  -iname '*.step' -o -iname '*.stp' -o -iname '*.igs' -o -iname '*.iges' -o \
+  -iname '*.3ds' -o -iname '*.off' -o -iname '*.abc' -o -iname '*.usd*' -o \
+  -iname '*.usdz' -o -iname '*.usda' -o -iname '*.usdc' -o -iname '*.vdb' -o \
+  -iname '*.wrl' -o -iname '*.vrml' -o -iname '*.pts' -o -iname '*.vtk*' -o \
+  -iname '*.vtu' -o -iname '*.vtp' -o -iname '*.brep' -o -iname '*.xbf' -o \
+  -iname '*.dxf' -o -iname '*.x' -o -iname '*.spz' -o -iname '*.splat' \
+\) -exec bash -c 'generate_thumbnail "$1"' _ {} \;
+
+# Parcours vidéos (si ffmpegthumbnailer présent)
+if command -v ffmpegthumbnailer >/dev/null 2>&1; then
+  find "$TARGET_DIR" -type f \( -iname '*.mp4' -o -iname '*.mkv' -o -iname '*.mov' -o \
+    -iname '*.avi' -o -iname '*.webm' -o -iname '*.m4v' -o -iname '*.mpg' -o \
+    -iname '*.mpeg' -o -iname '*.3gp' \) -exec bash -c 'generate_thumbnail "$1"' _ {} \;
+else
+  echo "(astuce: installe 'ffmpegthumbnailer' pour les vidéos : sudo pacman -S ffmpegthumbnailer)"
+fi
+
+echo
+echo "Terminé. Les miniatures sont dans $CACHE_DIR"
+echo "Dolphin (et autres applis) les utiliseront sans relire les fichiers originaux."
