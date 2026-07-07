@@ -39,9 +39,24 @@ You can run it periodically or after copying lots of new files.
 ```bash
 git clone https://github.com/ledutheo/prethumb.git
 cd prethumb
-cp prethumb ~/bin/          # or /usr/local/bin/
-chmod +x ~/bin/prethumb
+
+# Recommended (user install)
+./install.sh
+
+# Or system-wide
+sudo PREFIX=/usr/local ./install.sh
+
+# Or custom location
+PREFIX=$HOME/bin ./install.sh
 ```
+
+The `install.sh` script:
+- Copies `prethumb` into `$PREFIX/bin`
+- Sets the correct permissions
+- Checks for common dependencies (f3d, glycin, etc.)
+- Reminds you to add the bin dir to PATH if needed
+
+After installation you can just run `prethumb` from anywhere.
 
 Requires (most are usually present on Manjaro/KDE):
 
